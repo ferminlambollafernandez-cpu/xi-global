@@ -22,8 +22,42 @@ main{max-width:1180px;margin:auto;padding:18px 22px 60px}.hero{text-align:center
 <aside class="card"><div class="cardhead"><div><h3>DATOS DEL PARTIDO</h3><div class="sub">Información del encuentro</div></div></div><div class="sidebody"><div class="stat"><label>Club</label><strong id="clubInfo">—</strong></div><div class="stat"><label>Rival y resultado</label><strong id="scoreInfo">—</strong></div><div class="stat"><label>Competición</label><strong id="leagueInfo">—</strong></div><div class="stat"><label>Fecha</label><strong id="dateInfo">—</strong></div><div class="stat"><label>Esquema</label><strong id="formationInfo">—</strong></div><div class="stat"><label>Estado de alineación</label><strong id="lineupInfo">Pendiente de conexión</strong></div></div></aside></section></main>
 <footer>XI GLOBAL · Proyecto independiente · Los datos dependen de la cobertura del proveedor.</footer>
 <script>
-const API_BASE = ""; // Cuando se configure el servicio seguro, pegar aquí su URL base.
+const ESPN="https://site.api.espn.com/apis/site/v2/sports/soccer";
 const form=document.getElementById('searchForm'),input=document.getElementById('teamInput'),btn=document.getElementById('searchBtn'),statusBox=document.getElementById('status');
-form.addEventListener('submit',async e=>{e.preventDefault();const q=input.value.trim();if(!q)return; if(!API_BASE){statusBox.textContent="Todavía falta conectar el servicio seguro de datos. La web ya está en GitHub, pero no voy a inventar equipos ni alineaciones. El siguiente paso es configurar el proxy y la clave API.";return;}btn.disabled=true;btn.textContent="Buscando…";try{const r=await fetch(API_BASE.replace(/\/$/,'')+'/search?team='+encodeURIComponent(q));if(!r.ok)throw new Error('No se pudo consultar el proveedor ('+r.status+').');const d=await r.json();renderData(d);statusBox.textContent="Datos recibidos correctamente.";}catch(err){statusBox.textContent=err.message+" Probá nuevamente más tarde.";}finally{btn.disabled=false;btn.textContent="Buscar equipo ↗";}});
-function renderData(d){document.getElementById('empty').hidden=true;document.getElementById('pitchWrap').hidden=false;document.getElementById('teamTitle').textContent=d.team||"Equipo";document.getElementById('matchSub').textContent=d.match||"Último partido disponible";document.getElementById('clubInfo').textContent=d.team||"—";document.getElementById('scoreInfo').textContent=d.score||"—";document.getElementById('leagueInfo').textContent=d.league||"—";document.getElementById('dateInfo').textContent=d.date||"—";document.getElementById('formationInfo').textContent=d.formation||"—";document.getElementById('lineupInfo').textContent=d.lineup?.length?"Alineación disponible":"Sin alineación publicada";}
+const $=id=>document.getElementById(id);
+async function getJSON(url){const r=await fetch(url);if(!r.ok)throw new Error("ESPN respondió "+r.status);return r.json();}
+function teamArray(data){const out=[];for(const s of data.sports||[])for(const l of s.leagues||[])for(const x of l.teams||[])if(x.team)out.push({...x.team,leagueSlug:l.slug||l.abbreviation});for(const x of data.teams||[])if(x.team)out.push(x.team);return out;}
+form.addEventListener('submit',async e=>{e.preventDefault();const q=input.value.trim();if(!q)return;btn.disabled=true;btn.textContent="Buscando…";statusBox.textContent="Buscando el equipo en los datos públicos de ESPN…";try{
+ const data=await getJSON(ESPN+"/all/teams?limit=1000");const teams=teamArray(data);const matches=teams.filter(t=>(t.displayName||t.name||"").toLocaleLowerCase().includes(q.toLocaleLowerCase())||(t.shortDisplayName||"").toLocaleLowerCase().includes(q.toLocaleLowerCase()));
+ if(!matches.length)throw new Error("No encontré ese equipo en el listado global de ESPN. Probá con el nombre oficial o en inglés.");
+ matches.sort((a,b)=>(a.displayName||"").length-(b.displayName||"").length);const team=matches[0];await loadLatest(team);statusBox.textContent="Equipo encontrado en ESPN. Los datos que no estén publicados aparecerán como no disponibles.";
+ }catch(err){statusBox.textContent=err.message+" La API pública de ESPN puede tener cobertura desigual o cambiar sin aviso.";}finally{btn.disabled=false;btn.textContent="Buscar equipo ↗";}});
+async function loadLatest(team){
+ const id=team.id;const schedule=await getJSON(ESPN+"/all/teams/"+encodeURIComponent(id)+"/schedule?fixture=false");
+ const events=(schedule.events||[]).filter(e=>e.competitions?.[0]?.competitors?.length===2).sort((a,b)=>new Date(b.date)-new Date(a.date));
+ if(!events.length)throw new Error("ESPN encontró el club, pero no publicó partidos anteriores para este equipo.");
+ let chosen=null,summary=null;
+ for(const ev of events.slice(0,8)){try{const league=ev.season?.slug||ev.league?.slug||"all";const s=await getJSON(ESPN+"/"+league+"/summary?event="+encodeURIComponent(ev.id));if(s.rosters?.length||s.boxscore?.players?.length||s.rosters?.[0]?.roster?.length){chosen=ev;summary=s;break;}}catch(_){}}
+ if(!chosen){chosen=events[0];try{summary=await getJSON(ESPN+"/all/summary?event="+encodeURIComponent(chosen.id));}catch(_){summary={};}}
+ renderData(team,chosen,summary||{});
+}
+function renderData(team,ev,s){
+ const comp=ev.competitions?.[0]||{}, competitors=comp.competitors||[];
+ const own=competitors.find(c=>String(c.id)===String(team.id))||competitors[0],opp=competitors.find(c=>c!==own);
+ const teamName=team.displayName||team.name||"Equipo";
+ const score=own?.score!=null&&opp?.score!=null?own.score+" - "+opp.score+" vs "+(opp.team?.displayName||opp.team?.name||"Rival"):"Resultado no publicado";
+ const date=ev.date?new Date(ev.date).toLocaleString("es-AR",{dateStyle:"medium",timeStyle:"short"}):"—";
+ $("empty").hidden=true;$("pitchWrap").hidden=false;$("pitchWrap").innerHTML="";
+ $("teamTitle").textContent=teamName.toUpperCase();$("matchSub").textContent=ev.name||ev.shortName||"Partido más reciente disponible";
+ $("clubInfo").textContent=teamName;$("scoreInfo").textContent=score;$("leagueInfo").textContent=ev.season?.name||ev.league?.name||"—";$("dateInfo").textContent=date;
+ const rosters=s.rosters||[];let roster=rosters.find(r=>String(r.team?.id)===String(team.id))?.roster||rosters[0]?.roster||[];
+ if(!roster.length){for(const group of s.boxscore?.players||[]){if(String(group.team?.id)===String(team.id)){roster=group.statistics?.flatMap(st=>st.athletes||[])||[];break;}}}
+ const players=roster.map(x=>x.athlete?{...x.athlete,starter:x.starter,position:x.position}:x).filter(p=>p&& (p.displayName||p.fullName||p.name));
+ const starters=players.filter(p=>p.starter===true||p.starter==="true"||p.position?.abbreviation!=="SUB").slice(0,11);
+ const substitutes=players.filter(p=>!starters.includes(p));
+ const formation=rosters.find(r=>String(r.team?.id)===String(team.id))?.formation||"No publicada";
+ $("formationInfo").textContent=formation;$("lineupInfo").textContent=starters.length?"Alineación disponible ("+starters.length+" jugadores)": "ESPN no publicó la alineación para este partido";
+ if(starters.length){const wrap=document.createElement("div");wrap.className="pitch";const lines=[starters.slice(0,1),starters.slice(1,4),starters.slice(4,7),starters.slice(7,11)];for(const group of lines){const row=document.createElement("div");row.className="line";for(const p of group){const node=document.createElement("div");node.className="player";const shirt=document.createElement("div");shirt.className="shirt";shirt.textContent=p.jersey||"•";const name=document.createElement("div");name.textContent=p.displayName||p.fullName||p.name;node.append(shirt,name);row.append(node);}wrap.append(row);} $("pitchWrap").append(wrap);if(substitutes.length){const bench=document.createElement("div");bench.style.cssText="padding:0 18px 18px;color:#b9cbd8;font-size:12px;line-height:1.8";bench.textContent="Suplentes: "+substitutes.map(p=>p.displayName||p.fullName||p.name).join(", ");$("pitchWrap").append(bench);}}
+ else {$("pitchWrap").innerHTML='<div class="empty"><div class="ball">📋</div><strong>Partido encontrado, alineación no disponible</strong>ESPN no entregó los titulares para este encuentro. Probá con otro equipo o partido.</div>';}
+}
 </script></body></html>
